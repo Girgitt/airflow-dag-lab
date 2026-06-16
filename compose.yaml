@@ -1,0 +1,183 @@
+# Lokalny stack szkoleniowy Airflow 3.2.1.
+# Nie jest konfiguracją produkcyjną.
+
+x-airflow-common: &airflow-common
+  image: ${AIRFLOW_IMAGE_NAME:-apache/airflow:3.2.1-python3.11}
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dag_bundle/dags
+    AIRFLOW__CORE__FERNET_KEY: ""
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: airflow:admin
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/auth/simple_auth_manager_passwords.json
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: local_training_jwt_secret_change_me
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+    AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    AIRFLOW_TASK_VENV_BASE: /opt/airflow/task-venvs
+    AIRFLOW_VIRTUALENV_CACHE: /opt/airflow/venv-cache
+    AIRFLOW_DAG_BUNDLE_ROOT: /opt/airflow/dag_bundle
+    PYTHONPATH: /opt/airflow/dag_bundle
+    IOT_INGRESS_RUNTIME_MODE: ${IOT_INGRESS_RUNTIME_MODE:-virtualenv}
+    IOT_INGRESS_EXTERNAL_PYTHON: ${IOT_INGRESS_EXTERNAL_PYTHON:-/opt/airflow/task-venvs/iot_ingress/prod/bin/python}
+  volumes:
+    - ./:/opt/airflow/dag_bundle
+    - ./logs:/opt/airflow/logs
+    - ./plugins:/opt/airflow/plugins
+    - ./config:/opt/airflow/config
+    - ./.local/task-venvs:/opt/airflow/task-venvs
+    - ./.local/venv-cache:/opt/airflow/venv-cache
+    - airflow-auth-volume:/opt/airflow/auth
+  depends_on:
+    airflow-postgres:
+      condition: service_healthy
+
+services:
+  airflow-postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    volumes:
+      - airflow-postgres-db-volume:/var/lib/postgresql/data
+
+  iot-source-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: iot
+      POSTGRES_PASSWORD: iot
+      POSTGRES_DB: iot_source
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "iot", "-d", "iot_source"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    volumes:
+      - iot-source-db-volume:/var/lib/postgresql/data
+
+  iot-target-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: iot
+      POSTGRES_PASSWORD: iot
+      POSTGRES_DB: iot_target
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "iot", "-d", "iot_target"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    volumes:
+      - iot-target-db-volume:/var/lib/postgresql/data
+
+  airflow-init:
+    <<: *airflow-common
+    user: "0:0"
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -euo pipefail
+        install -o 50000 -g 0 -m 660 /opt/airflow/config/simple_auth_manager_passwords.json /opt/airflow/auth/simple_auth_manager_passwords.json
+        su -s /bin/bash airflow <<'SH'
+        set -euo pipefail
+        airflow db migrate
+        test "$(airflow config get-value core auth_manager)" = "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager"
+        test "$(airflow config get-value core simple_auth_manager_users)" = "airflow:admin"
+        python - <<'PY'
+        import json
+        from pathlib import Path
+
+        password_file = Path("/opt/airflow/config/simple_auth_manager_passwords.json")
+        if not password_file.exists():
+            raise SystemExit(f"missing SimpleAuthManager password file: {password_file}")
+
+        data = json.loads(password_file.read_text())
+        if data.get("airflow") != "airflow":
+            raise SystemExit("SimpleAuthManager password file must define airflow=airflow")
+        PY
+        airflow connections delete iot_source_db || true
+        airflow connections add iot_source_db \
+          --conn-type postgres \
+          --conn-host iot-source-db \
+          --conn-schema iot_source \
+          --conn-login iot \
+          --conn-password iot \
+          --conn-port 5432
+        airflow connections delete iot_target_db || true
+        airflow connections add iot_target_db \
+          --conn-type postgres \
+          --conn-host iot-target-db \
+          --conn-schema iot_target \
+          --conn-login iot \
+          --conn-password iot \
+          --conn-port 5432
+        airflow variables set iot_ingress_training_mode true
+        SH
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+      iot-source-db:
+        condition: service_healthy
+      iot-target-db:
+        condition: service_healthy
+
+  airflow-api-server:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-triggerer:
+    <<: *airflow-common
+    command: triggerer
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-cli:
+    <<: *airflow-common
+    profiles:
+      - debug
+    entrypoint: /bin/bash
+    command: -c "bash"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  airflow-postgres-db-volume:
+  iot-source-db-volume:
+  iot-target-db-volume:
+  airflow-auth-volume:
