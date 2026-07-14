@@ -23,6 +23,8 @@ x-airflow-common: &airflow-common
     PYTHONPATH: /opt/airflow/dag_bundle
     IOT_INGRESS_RUNTIME_MODE: ${IOT_INGRESS_RUNTIME_MODE:-virtualenv}
     IOT_INGRESS_EXTERNAL_PYTHON: ${IOT_INGRESS_EXTERNAL_PYTHON:-/opt/airflow/task-venvs/iot_ingress/prod/bin/python}
+    EXCEL_INGRESS_RUNTIME_MODE: ${EXCEL_INGRESS_RUNTIME_MODE:-virtualenv}
+    EXCEL_INGRESS_EXTERNAL_PYTHON: ${EXCEL_INGRESS_EXTERNAL_PYTHON:-/opt/airflow/task-venvs/excel_ingress/prod/bin/python}
   volumes:
     - ./:/opt/airflow/dag_bundle
     - ./logs:/opt/airflow/logs

@@ -5,7 +5,12 @@ To repozytorium jest praktycznym szablonem szkoleniowym dla Airflow 3.2.1. Pokaz
 1. **lokalne testy jednostkowe bez Airflow** dla logiki biznesowej,
 2. **uruchamianie DAG-ów Airflow** z rozdzieleniem runtime Airflow i runtime logiki biznesowej.
 
-Pipeline szkoleniowy nazywa się `iot_ingress` i realizuje wariant **EL(t)**:
+Repo zawiera dwa przykłady pipeline'ów:
+
+- `iot_ingress` — transformacja planu SQL w izolowanym business runtime,
+- `excel_ingress` — parsowanie pliku `.xlsx` w izolowanym business runtime z `pandas`, bez dokładania `pandas` do bazowego runtime Airflow.
+
+Pipeline szkoleniowy `iot_ingress` realizuje wariant **EL(t)**:
 
 1. **Extract + Load** — odczyt z bazy źródłowej i ładowanie surowych danych do tabeli stagingowej w bazie docelowej.
 2. **Plan transformacji** — czysta logika Pythonowa z zależnością `pydantic`, uruchamiana w izolowanym runtime.
@@ -16,14 +21,19 @@ Pipeline szkoleniowy nazywa się `iot_ingress` i realizuje wariant **EL(t)**:
 ```text
 .
 ├── dags/
+│   ├── excel_ingress_dag.py
 │   └── iot_ingress_dag.py
 ├── dag_lib/
 │   ├── shared/
 │   │   └── repo_paths.py
 │   ├── airflow_runtime/
 │   │   ├── dbapi.py
+│   │   ├── excel_ingress_fs.py
 │   │   └── iot_ingress_db.py
 │   └── business_runtime/
+│       ├── excel_ingress/
+│       │   ├── contracts.py
+│       │   └── parse_workbook.py
 │       └── iot_ingress/
 │           └── transform_plan.py
 ├── tests/
@@ -43,6 +53,7 @@ Pipeline szkoleniowy nazywa się `iot_ingress` i realizuje wariant **EL(t)**:
 - `dag_lib/airflow_runtime/` zawiera kod, który **może importować `airflow.sdk`** i korzystać z connectionów oraz sterowników DB.
 - `dag_lib/business_runtime/` zawiera kod, który **nie może importować `airflow.*`**. To jest kod testowany lokalnie przez `pytest` i uruchamiany w `virtualenv` lub `external_python`.
 - `dags/` zawiera tylko cienki plik DAG-a, który składa taski i harmonogramy.
+- `excel_ingress` pokazuje dodatkowo, że cięższe zależności jak `pandas` i `openpyxl` mogą istnieć wyłącznie w izolowanym runtime taska.
 
 Taki układ ułatwia jednocześnie:
 - pracę w IDE bez ładowania DAG-ów do klastra,
@@ -62,6 +73,8 @@ W `dags/iot_ingress_dag.py` zdefiniowane są dwa DAG-i:
 - działa jak DAG „produkcyjny”,
 - korzysta z `IOT_INGRESS_RUNTIME_MODE=virtualenv|external`,
 - pozwala w środowisku developerskim przetestować dokładnie ten wariant runtime, który chcesz potem użyć na produkcji.
+
+Ten sam wzorzec jest powielony dla `excel_ingress_dev` / `excel_ingress`, gdzie task izolowany parsuje `.xlsx`, zapisuje artefakt JSONL i zwraca tylko mały manifest przez XCom.
 
 Dzięki temu zwykły loop developerski jest stabilny (`iot_ingress_dev`), a walidacja przedwdrożeniowa może sprawdzać również model 3 (`iot_ingress`).
 
@@ -119,6 +132,14 @@ Jeżeli wheelhouse nie istnieje albo jest niepełny, przygotuj go najpierw przez
 ```bash
 scripts/download_iot_wheelhouse.sh
 ```
+
+Dla przykładu `excel_ingress` użyj osobnego, ściśle walidowanego wheelhouse dla Python 3.11:
+
+```bash
+scripts/build_excel_wheelhouse.sh
+```
+
+Ten skrypt buduje `pip-offline-modules_excel_ingress_linux-x86_64-cp311/` i odrzuca np. koła binarne `cp312` w wheelhouse oznaczonym jako `cp311`.
 
 ## Praca w PyCharm
 
@@ -277,6 +298,8 @@ Uruchom `iot_ingress`, aby sprawdzić, czy „produkcyjny” DAG działa jeszcze
 Uruchom:
 ```bash
 docker compose run --rm airflow-cli bash scripts/prepare_external_venv.sh
+# albo dla przykładu xlsx:
+docker compose run --rm airflow-cli bash scripts/prepare_excel_external_venv.sh
 ```
 Skrypt buduje external venv pod stałą ścieżką:
 ```text
@@ -307,6 +330,7 @@ Przed synchronizacją zmian na branch produkcyjny wykonaj co najmniej:
 - **Local unit tests** — gdy zmieniasz czystą logikę business runtime.
 - **`iot_ingress_dev`** — gdy iterujesz na zmianach i chcesz stabilny model 2.
 - **`iot_ingress`** — gdy chcesz sprawdzić zachowanie DAG-a w modelu runtime skonfigurowanym dla instancji.
+- **`excel_ingress_dev` / `excel_ingress`** — gdy chcesz przećwiczyć izolację zależności `.xlsx` (`pandas`, `openpyxl`) poza bazowym runtime Airflow.
 
 ## Najważniejsze reguły projektowe
 

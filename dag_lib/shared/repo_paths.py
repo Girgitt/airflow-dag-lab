@@ -38,33 +38,42 @@ def existing_repo_path(relative: str) -> Path:
     return path
 
 
-def requirements_path(name: str, py_tag: str = "py311") -> Path:
-    return existing_repo_path(f"requirements/requirements_{name}_posix-{py_tag}.txt")
+def requirements_path(name: str, py_tag: str = "py311", locked: bool = False) -> Path:
+    lock_suffix = "_lock" if locked else ""
+    return existing_repo_path(f"requirements/requirements_{name}{lock_suffix}_posix-{py_tag}.txt")
 
 
-def requirements_text(name: str, py_tag: str = "py311") -> str:
-    return requirements_path(name, py_tag).read_text(encoding="utf-8")
+def requirements_text(name: str, py_tag: str = "py311", locked: bool = False) -> str:
+    return requirements_path(name, py_tag, locked=locked).read_text(encoding="utf-8")
 
 
-def wheelhouse_path(platform_tag: str = "linux-x86_64-cp311") -> Path:
-    return existing_repo_path(f"pip-offline-modules_{platform_tag}")
+def wheelhouse_path(platform_tag: str = "linux-x86_64-cp311", name: str | None = None) -> Path:
+    prefix = f"pip-offline-modules_{name}_{platform_tag}" if name else f"pip-offline-modules_{platform_tag}"
+    return existing_repo_path(prefix)
 
 
 def virtualenv_cache_path() -> Path:
     return Path(os.environ.get("AIRFLOW_VIRTUALENV_CACHE", "/opt/airflow/venv-cache"))
 
 
-def external_python_path() -> str:
+def runtime_mode_env_var(name: str) -> str:
+    return f"{name.upper()}_RUNTIME_MODE"
+
+
+def external_python_env_var(name: str) -> str:
+    return f"{name.upper()}_EXTERNAL_PYTHON"
+
+
+def external_python_path(name: str = "iot_ingress") -> str:
     return os.environ.get(
-        "IOT_INGRESS_EXTERNAL_PYTHON",
-        "/opt/airflow/task-venvs/iot_ingress/prod/bin/python",
+        external_python_env_var(name),
+        f"/opt/airflow/task-venvs/{name}/prod/bin/python",
     )
 
 
-def runtime_mode() -> str:
-    mode = os.environ.get("IOT_INGRESS_RUNTIME_MODE", "virtualenv").lower()
+def runtime_mode(name: str = "iot_ingress") -> str:
+    env_var = runtime_mode_env_var(name)
+    mode = os.environ.get(env_var, "virtualenv").lower()
     if mode not in VALID_RUNTIME_MODES:
-        raise ValueError(
-            "IOT_INGRESS_RUNTIME_MODE must be one of: " + ", ".join(sorted(VALID_RUNTIME_MODES))
-        )
+        raise ValueError(f"{env_var} must be one of: " + ", ".join(sorted(VALID_RUNTIME_MODES)))
     return mode
